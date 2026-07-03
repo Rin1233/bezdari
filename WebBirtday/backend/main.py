@@ -1,45 +1,108 @@
+from contextlib import asynccontextmanager
+from datetime import date, timedelta, datetime, timezone
 from fastapi import FastAPI
-from sqlalchemy import create_engine, Column, Integer, String, Boolean
-from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy.orm import sessionmaker
 from fastapi.middleware.cors import CORSMiddleware
+from apscheduler.schedulers.background import BackgroundScheduler
 
-# --- Настройка базы данных ---
-SQLALCHEMY_DATABASE_URL = "sqlite:///./test.db"
-engine = create_engine(SQLALCHEMY_DATABASE_URL, connect_args={"check_same_thread": False})
-SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
-Base = declarative_base()
+from database import engine, SessionLocal, Base
+from models import User, Notification, Group
+from routers.users import router as auth_router, users_router
+from routers.friends import router as friends_router
+from routers.groups import router as groups_router
+from routers.wishes import router as wishes_router
+from routers.chat import router as chat_router
+from routers.notifications import router as notifications_router
 
-# --- Модель данных (пример) ---
-class Item(Base):
-    __tablename__ = "items"
-    id = Column(Integer, primary_key=True, index=True)
-    title = Column(String, index=True)
-    description = Column(String)
-    done = Column(Boolean, default=False)
 
-# Создаем таблицы в базе данных
-Base.metadata.create_all(bind=engine)
+def check_birthdays():
+    """
+    Фоновая задача: проверяет приближающиеся дни рождения (через 7 и 1 день)
+    и создаёт уведомления для подписчиков.
+    """
+    db = SessionLocal()
+    try:
+        today = date.today()
+        for days_ahead in [7, 3, 1]:
+            target_date = today + timedelta(days=days_ahead)
+            # Находим пользователей, у которых ДР совпадает (месяц + день)
+            all_users = db.query(User).all()
+            for user in all_users:
+                if user.birthday.month == target_date.month and user.birthday.day == target_date.day:
+                    # Уведомляем прямых подписчиков
+                    notified_ids = set()
+                    for subscriber in user.subscribers:
+                        if subscriber.id not in notified_ids:
+                            _create_notification(
+                                db, subscriber.id,
+                                f"🎂 Через {days_ahead} дн. день рождения у {user.name} "
+                                f"({target_date.strftime('%d.%m')})!"
+                            )
+                            notified_ids.add(subscriber.id)
 
-# --- Создание приложения FastAPI ---
-app = FastAPI()
+                    # Уведомляем подписчиков групп, в которых состоит именинник
+                    for group in user.groups:
+                        for subscriber in group.group_subscribers:
+                            if subscriber.id != user.id and subscriber.id not in notified_ids:
+                                _create_notification(
+                                    db, subscriber.id,
+                                    f"🎂 Через {days_ahead} дн. день рождения у {user.name} "
+                                    f"(группа «{group.name}», {target_date.strftime('%d.%m')})!"
+                                )
+                                notified_ids.add(subscriber.id)
+        db.commit()
+    finally:
+        db.close()
 
-# --- Настройка CORS (чтобы фронтенд мог обращаться к API) ---
-origins = ["http://localhost:5173"]
+
+def _create_notification(db, user_id: int, text: str):
+    """Создаёт уведомление, если аналогичного сегодня ещё не было."""
+    today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    exists = (
+        db.query(Notification)
+        .filter(
+            Notification.user_id == user_id,
+            Notification.text == text,
+            Notification.created_at >= today_start,
+        )
+        .first()
+    )
+    if not exists:
+        db.add(Notification(user_id=user_id, text=text))
+
+
+scheduler = BackgroundScheduler()
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    # Проверяем дни рождения каждый день в 09:00 и при старте
+    scheduler.add_job(check_birthdays, "cron", hour=9, minute=0)
+    scheduler.add_job(check_birthdays)  # разовый запуск при старте
+    scheduler.start()
+    yield
+    scheduler.shutdown()
+
+
+app = FastAPI(title="Birthday Organizer", lifespan=lifespan)
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=origins,
+    allow_origins=["*"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# --- Пример эндпоинта ---
-@app.get("/")
-def read_root():
-    return {"message": "Hello World from FastAPI!"}
+app.include_router(auth_router)
+app.include_router(users_router)
+app.include_router(friends_router)
+app.include_router(groups_router)
+app.include_router(wishes_router)
+app.include_router(chat_router)
+app.include_router(notifications_router)
 
-@app.get("/items")
-def read_items():
-    # Здесь будет логика получения данных из БД
-    return [{"id": 1, "title": "Item 1", "description": "Test item", "done": False}]
+
+@app.get("/")
+def root():
+    return {"message": "Birthday Organizer API"}

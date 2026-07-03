@@ -1,42 +1,43 @@
-import React, { useEffect, useState } from 'react';
-import axios from 'axios';
-import './App.css'
+import React from "react";
+import { Routes, Route, Navigate } from "react-router-dom";
+import { useAuth } from "./context/AuthContext";
+import Navbar from "./components/Navbar";
+import Login from "./components/Login";
+import Register from "./components/Register";
+import UserList from "./components/UserList";
+import FriendCard from "./components/FriendCard";
+import MyWishes from "./components/MyWishes";
+import Groups from "./components/Groups";
+import Notifications from "./components/Notifications";
 
-function App() {
-  const [message, setMessage] = useState('');
-  const [items, setItems] = useState([]);
+export default function App() {
+  const { user, loading } = useAuth();
 
-  useEffect(() => {
-    // Запрос к корневому эндпоинту бэкенда
-    axios.get('http://localhost:8000/')
-      .then(response => {
-        setMessage(response.data.message);
-      })
-      .catch(error => {
-        console.error("There was an error!", error);
-        setMessage("Ошибка подключения к серверу!");
-      });
+  if (loading) return <div style={{ padding: 40, textAlign: "center" }}>Загрузка...</div>;
 
-    // Запрос к эндпоинту /items
-    axios.get('http://localhost:8000/items')
-      .then(response => {
-        setItems(response.data);
-      })
-      .catch(error => console.error("Error fetching items:", error));
-  }, []);
+  if (!user) {
+    return (
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/register" element={<Register />} />
+        <Route path="*" element={<Navigate to="/login" />} />
+      </Routes>
+    );
+  }
 
   return (
-    <div className="App">
-      <h1>React + FastAPI</h1>
-      <p>Сообщение от сервера: <strong>{message}</strong></p>
-      <h2>Список Items:</h2>
-      <ul>
-        {items.map(item => (
-          <li key={item.id}>{item.title} - {item.description}</li>
-        ))}
-      </ul>
-    </div>
+    <>
+      <Navbar />
+      <div style={{ maxWidth: 900, margin: "0 auto", padding: 20 }}>
+        <Routes>
+          <Route path="/" element={<UserList />} />
+          <Route path="/user/:id" element={<FriendCard />} />
+          <Route path="/my-wishes" element={<MyWishes />} />
+          <Route path="/groups" element={<Groups />} />
+          <Route path="/notifications" element={<Notifications />} />
+          <Route path="*" element={<Navigate to="/" />} />
+        </Routes>
+      </div>
+    </>
   );
 }
-
-export default App;
